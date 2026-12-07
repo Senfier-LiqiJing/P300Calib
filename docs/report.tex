@@ -24,7 +24,8 @@
 \vspace{0.3em}{\large Project Report}}
 
 \author{Liqi Jing \qquad Dingming Zhang \qquad Peinian Li\\[0.6em]
-Duke University
+Duke University\\[0.6em]
+{\normalsize\url{https://github.com/Senfier-LiqiJing/P300Calib}}
 }
 
 \begin{document}
@@ -92,7 +93,7 @@ We use eight channels (Fz, Cz, P3, Pz, P4, PO7, PO8 and Oz) and band-pass the co
 
 The baseline is shrinkage LDA~\cite{blankertz2011}: epochs are decimated in time by averaging non-overlapping windows of 12 samples (47~ms) and flattened, which gives $8\times17=136$ features, and the pooled covariance is regularized with Ledoit--Wolf shrinkage~\cite{ledoit2004}, which keeps the estimate well conditioned when the number of calibration epochs is small. Training is closed-form and takes tens of milliseconds, and the method has been the standard P300 classifier for more than a decade.
 
-The deep model is EEGNet-8,2~\cite{lawhern2018eegnet}: a temporal convolution with 8 filters of 0.5~s length that learns band-pass-like kernels, a depthwise spatial convolution with 2 filters per temporal filter that learns electrode weightings, a separable convolution, average pooling, dropout and a linear classifier head, 1,841 parameters in total, of which 97 belong to the head. The convolutional feature extractor and the classification head are kept as separate blocks, so that either can be frozen independently. The network is trained with Adam using a class-weighted binary cross-entropy loss, in which targets are weighted by the ratio of non-targets to targets in the training set to compensate for class imbalance. All networks are trained on a single GPU.
+The deep model is EEGNet-8,2~\cite{lawhern2018eegnet}: a temporal convolution with 8 filters of 0.5~s length that learns band-pass-like kernels, a depthwise spatial convolution with 2 filters per temporal filter that learns electrode weightings, a separable convolution, average pooling, dropout and a linear classifier head, 1,841 parameters in total, of which 97 belong to the head. The convolutional feature extractor and the classification head are kept as separate blocks, so that either can be frozen independently. The network is trained with Adam using a class-weighted binary cross-entropy loss, in which targets are weighted by the ratio of non-targets to targets in the training set to compensate for class imbalance. All networks are trained on a single NVIDIA RTX~5090 GPU.
 
 \subsection{Training recipe}
 \label{sec:recipe}
@@ -112,7 +113,7 @@ Learning rate and dropout are chosen on the held-out source-domain participants 
 At each calibration fraction we compare, across methods, the fine-tuned EEGNet in its two variants, the EEGNet trained from scratch and the user-specific shrinkage LDA, with the generic EEGNet and the generic LDA as zero-calibration references. Along the calibration axis, each method is followed from 0\% to 100\% of the calibration pool, which gives one learning curve per method, averaged over the 11 participants (mean $\pm$ SD). The smallest fraction at which the mean AUC of a method reaches that of the fully calibrated LDA is the break-even point we report. In the tables, FT-all and FT-head denote the pretrained EEGNet with all layers or only the head fine-tuned, Scratch the EEGNet trained from scratch and sLDA the user-specific shrinkage LDA.
 
 \paragraph{Metrics.}
-The primary metric is epoch-level ROC AUC on each participant's held-out test words. AUC is used instead of accuracy because targets are only one flash in eight in Study L (one in six in row--column runs and one in nine in checkerboard runs), so a classifier that never predicts ``target'' would already score 87.5\% accuracy. As a secondary metric we report character selection accuracy, which is closer to what a user experiences: within each character trial the score of every epoch is added to all characters lit by that flash, and after all flashes of the trial (84 in row--column runs, 126 in checkerboard runs) the character with the largest total is selected. Each participant's test set contains 90 characters. We also record the wall-clock time per training or fine-tuning update for each method, measured on one NVIDIA RTX~5090 GPU. Differences between methods are tested with paired two-sided Wilcoxon signed-rank tests across the 11 participants at each calibration fraction, with Holm correction over the fractions tested within each comparison; $p$-values of comparisons that span several fractions are the corrected ones. With 11 participants the smallest attainable $p$-value is 0.001, reached when all participants agree in sign, and 0.005 after correction over five fractions.
+The primary metric is epoch-level ROC AUC on each participant's held-out test words. AUC is used instead of accuracy because targets are only one flash in eight in Study L (one in six in row--column runs and one in nine in checkerboard runs), so a classifier that never predicts ``target'' would already score 87.5\% accuracy. As a secondary metric we report character selection accuracy, which is closer to what a user experiences: within each character trial the score of every epoch is added to all characters lit by that flash, and after all flashes of the trial (84 in row--column runs, 126 in checkerboard runs) the character with the largest total is selected. Each participant's test set contains 90 characters. We also record the wall-clock time per training or fine-tuning update for each method. Differences between methods are tested with paired two-sided Wilcoxon signed-rank tests across the 11 participants at each calibration fraction, with Holm correction over the fractions tested within each comparison; $p$-values of comparisons that span several fractions are the corrected ones. With 11 participants the smallest attainable $p$-value is 0.001, reached when all participants agree in sign, and 0.005 after correction over five fractions.
 \begin{figure*}[t]
   \centering
   \includegraphics[width=0.9\linewidth]{fig_learning_curves.pdf}
@@ -254,7 +255,7 @@ With within-domain pretraining, the advantage of FT-all over LDA of 2.6--2.9 poi
 
 \subsection{Training time}
 
-\Cref{tab:time} gives the time needed to train each model. Fine-tuning takes 2--6~s on a GPU, the same as training the network from scratch, because both run a similar number of passes before early stopping; shrinkage LDA takes less than 0.1~s. Pretraining is a one-off cost of about 25~s for the generic EEGNet and 0.4~s for the generic LDA and does not involve the target user.
+\Cref{tab:time} gives the time needed to train each model. Fine-tuning takes 2--6~s, the same as training the network from scratch, because both run a similar number of passes before early stopping; shrinkage LDA takes less than 0.1~s. Pretraining is a one-off cost of about 25~s for the generic EEGNet and 0.4~s for the generic LDA and does not involve the target user.
 
 \begin{table}[t]
   \centering
@@ -270,7 +271,7 @@ With within-domain pretraining, the advantage of FT-all over LDA of 2.6--2.9 poi
     sLDA & 0.03 & 0.04 & 0.06 & 0.07 & 0.09 \\
     \bottomrule
   \end{tabular}
-  \caption{Wall-clock training time in seconds at each calibration fraction on one NVIDIA RTX~5090 GPU (mean over three participants, one seed). FT-all and FT-head start from the within-domain model.}
+  \caption{Wall-clock training time in seconds at each calibration fraction (mean over three participants, one seed). FT-all and FT-head start from the within-domain model.}
   \label{tab:time}
 \end{table}
 
@@ -365,7 +366,7 @@ Calibration and test words come from the same session of 11 participants in one 
 
 We asked how much calibration a P300 speller can save by fine-tuning a pretrained EEGNet, and answered three questions on 11 ALS users of bigP3BCI. First, without calibration a generic EEGNet is better than a generic shrinkage LDA trained on the same data, but both are well below a user-specific LDA trained on three calibration words, so calibration cannot simply be dropped. Second, with calibration data, fine-tuning all layers of the pretrained EEGNet is the best method at every calibration size: with within-domain pretraining it improves on the user-specific LDA by 0.012--0.021 AUC and on an EEGNet trained from scratch by 0.009--0.022, and it matches the fully calibrated LDA with 60\% of the calibration data, against 80\% for the network trained from scratch. Both gains are significant at every calibration size, and the fine-tuned EEGNet beats the same participant's LDA for 9 to 11 of the 11 participants. Character accuracy orders the methods in the same way (89.1\% against 86.2\% for LDA with the full pool). Fine-tuning only the classifier head fails. Third, pretraining on ALS users of a matching speller configuration gives a much better generic model than pretraining on non-ALS users and matters more than a fourfold increase in pretraining data, but after all-layer fine-tuning neither the source nor the amount of pretraining data makes a practical difference.
 
-In practice, data from healthy participants, which are far easier to collect than data from people with ALS, are sufficient for pretraining as long as the new user provides some calibration data, and a fine-tuned EEGNet can then shorten calibration by roughly 40\% at the accuracy of today's standard classifier. Fine-tuning itself takes a few seconds on a GPU, so it adds no noticeable delay to a calibration session. The natural next steps are an online test with causal preprocessing and model updates between words, and an evaluation on more ALS participants.
+In practice, data from healthy participants, which are far easier to collect than data from people with ALS, are sufficient for pretraining as long as the new user provides some calibration data, and a fine-tuned EEGNet can then shorten calibration by roughly 40\% at the accuracy of today's standard classifier. Fine-tuning itself takes a few seconds, so it adds no noticeable delay to a calibration session. The natural next steps are an online test with causal preprocessing and model updates between words, and an evaluation on more ALS participants.
 
 {
   \small
