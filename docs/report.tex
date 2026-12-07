@@ -1,0 +1,376 @@
+% Project report in the CVPR 2026 format (https://github.com/cvpr-org/author-kit).
+% Build: latexmk -pdf report.tex
+%   (needs cvpr.sty, ieeenat_fullname.bst, proposal.bib and fig_learning_curves.pdf next to this file)
+% Numbers come from exp/analysis/L/{summary,tests,break_even}.csv and exp/timing/ (see analyze.py).
+
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+% Camera-ready layout (no review line numbers), page numbers forced on.
+\usepackage[pagenumbers]{cvpr}
+
+\usepackage{caption}
+\usepackage{multirow}
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[pagebackref,breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+
+\def\paperID{*****}
+\def\confName{CVPR}
+\def\confYear{2026}
+
+\newcommand{\sd}[1]{{\scriptsize$\,\pm\,$#1}}   % SD part of a "mean +- SD" table cell
+\newcommand{\dash}{--}                           % empty table cell
+
+\title{Reducing Calibration Data in a P300 Speller by Fine-Tuning a Pretrained EEGNet\\
+\vspace{0.3em}{\large Project Report}}
+
+\author{Liqi Jing \qquad Dingming Zhang \qquad Peinian Li\\[0.6em]
+Duke University
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This project measures how much calibration data a P300 speller can save by fine-tuning a pretrained EEGNet instead of training a user-specific classifier from scratch. We compare transfer learning, i.e.\ pretraining EEGNet~\cite{lawhern2018eegnet} on other users and then fine-tuning it on the target user, against the standard user-specific shrinkage LDA classifier~\cite{blankertz2011} trained on the target user alone. Data come from the public bigP3BCI dataset~\cite{mainsah2025bigp3bci}: Studies A, B and C supply pretraining data, and the 11 ALS participants of Study L are the target users. Fine-tuning all layers of the pretrained EEGNet gives the highest epoch-level AUC at every calibration size (0.839 with the full calibration set, against 0.818 for shrinkage LDA and 0.831 for an EEGNet trained from scratch) and matches the fully calibrated LDA with 60\% of the calibration data. Pretraining on non-ALS users (Studies A and C) works almost as well as pretraining on ALS users (Study B) once all layers are fine-tuned (0.838 against 0.839), although it is clearly worse without calibration (0.666 against 0.743). Fine-tuning only the classifier head is worse than fine-tuning all layers (0.790 against 0.839).
+\end{abstract}
+
+\section{Background and motivation}
+\label{sec:background}
+
+A P300 speller lets a user type by attention alone, but each new user first sits through a supervised calibration session. The user fixates one character in a matrix while groups of characters flash; a flash that contains the attended character evokes a P300, a positive event-related potential about 300--500~ms after onset over central-parietal sites. A classifier scores every post-flash epoch as target or non-target, and the scores are accumulated over repeated flashes to select a character~\cite{farwell1988}.
+
+P300 amplitude, latency and topography differ between people and drift between sessions, so the standard practice is a user-specific classifier trained on several minutes of calibration data. For people with ALS, the intended users of this system, calibration is tiring and must be repeated as the disease progresses. Reducing it is therefore a usability problem, not only a modelling one.
+
+A recent poster from the Duke Applied Machine Learning Lab by Gupta, Mainsah and Collins~\cite{gupta_poster} addresses this by starting from a generic model as a Bayesian prior and updating it as calibration data arrive, reporting an epoch-level AUC of about 0.61--0.63 for generic models and about 0.70 after full calibration. Its future work lists fine-tuning a generic deep model such as EEGNet as the next step. This project takes that step: EEGNet~\cite{lawhern2018eegnet} is a compact convolutional network with a few thousand parameters that learns temporal and spatial filters end to end, while shrinkage LDA~\cite{blankertz2011} remains the strongest small-sample baseline for ERP classification and is the model to beat.
+
+\section{Research questions}
+
+We want to explore the following three questions:
+
+\begin{enumerate}
+  \item On an unseen target user, does a generic EEGNet trained on other users' data outperform a generic shrinkage LDA trained on the same data, i.e.\ with zero calibration?
+  \item As the target user's calibration data grow from 0\% to 100\%, how do the learning curves of (a) a pretrained and fine-tuned EEGNet, (b) an EEGNet trained from scratch and (c) a user-specific shrinkage LDA compare, and how much calibration data does each need to match the fully calibrated LDA?
+  \item Does pretraining on ALS data (Study B) transfer better to ALS target users than pretraining on non-ALS data (Studies A and C), and does domain match matter more than the amount of pretraining data?
+\end{enumerate}
+
+\section{Dataset}
+\label{sec:dataset}
+
+We use bigP3BCI~\cite{mainsah2025bigp3bci}, an open P300 speller dataset on PhysioNet curated by the Duke Applied Machine Learning Lab and the East Tennessee State University BCI Lab from a series of earlier copy-spelling studies. It is open source and provided in the open EDF+ format at 256~Hz, and every file carries, besides the EEG, the target characters, a marker for each flash onset and a marker for whether that flash contained the target, together with an ALS diagnosis where available. Labelled epochs can therefore be cut directly from the files without any manual annotation.
+
+We chose it because it makes the project feasible: the data are open source and free, no recording hardware or participants are needed, the stimulus timing and labels are already aligned with the EEG, and the studies cover both healthy and ALS participants under different matrix sizes and flashing paradigms (row--column and checkerboard~\cite{townsend2010}), which is exactly the variation a transfer-learning question needs. Only four of its studies are used (\cref{tab:data}), each taking the role of one domain: Study L provides the target users, Study B the within-domain source and Studies A and C the cross-domain source.
+
+A recording session consists of a calibration phase without feedback and a test phase in which a classifier gives online feedback. In Study L every participant completed one session in which each of three stimulus conditions (row--column, checkerboard and colour checkerboard) provided five calibration words and five test words of six characters. A target user thus has 15 calibration words and 15 test words; each set comprises 10,080 flashes, which at one flash every 250~ms amounts to 42 minutes of stimulation.
+
+\section{Methods}
+
+\subsection{Preprocessing}
+\label{sec:preproc}
+
+We use eight channels (Fz, Cz, P3, Pz, P4, PO7, PO8 and Oz) and band-pass the continuous signal between 0.5 and 30~Hz with a zero-phase fourth-order Butterworth filter before epoching, so that filter edge artifacts do not fall inside the epochs. Each run is then z-scored channel by channel with its own statistics, computed without labels. Each flash onset defines an epoch of 0--800~ms ($8\times205$ samples), labelled target or non-target from the stimulus marker. Studies A and C flash every 125~ms, so every other stimulus is kept to match the 250~ms spacing of Studies B and L; the rule is applied per run from the measured flash spacing and therefore also covers the 48 runs of Study B recorded at 125~ms.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{2.2pt}
+  \begin{tabular}{llrccrl}
+    \toprule
+          &            &     & Speller & Flash    & Epochs & \\
+    Study & Population & $n$ & matrix  & every & used   & Role \\
+    \midrule
+    L & ALS     & 11 & $6\times6$ & 250 ms & 221,760 & Target users \\
+    B & ALS     & 19 & $6\times6$ & 250 ms & 80,000 & Within-domain source \\
+    A & Non-ALS & 13 & $9\times8$ & 125 ms & \multirow{2}{*}{80,000} & \multirow{2}{*}{Cross-domain source} \\
+    C & Non-ALS & 19 & $9\times8$ & 125 ms & & \\
+    \bottomrule
+  \end{tabular}
+  \caption{The four bigP3BCI studies used and their roles. $n$ is the number of participants, the speller matrix is the grid of characters on the screen (rows $\times$ columns) and a flash starts every 250 or 125~ms. Epochs used: all epochs of the target users, half for calibration and half for testing; for each pretraining source, 80,000 epochs drawn at random, jointly from Studies A and C for the cross-domain source (20,000 and 40,000 in the ablation of \cref{sec:source}). In Study B, 48 of the 544 runs used a 125~ms interval and 11 a $7\times6$ matrix.}
+  \label{tab:data}
+\end{table}
+
+\subsection{Models}
+
+The baseline is shrinkage LDA~\cite{blankertz2011}: epochs are decimated in time by averaging non-overlapping windows of 12 samples (47~ms) and flattened, which gives $8\times17=136$ features, and the pooled covariance is regularized with Ledoit--Wolf shrinkage~\cite{ledoit2004}, which keeps the estimate well conditioned when the number of calibration epochs is small. Training is closed-form and takes tens of milliseconds, and the method has been the standard P300 classifier for more than a decade.
+
+The deep model is EEGNet-8,2~\cite{lawhern2018eegnet}: a temporal convolution with 8 filters of 0.5~s length that learns band-pass-like kernels, a depthwise spatial convolution with 2 filters per temporal filter that learns electrode weightings, a separable convolution, average pooling, dropout and a linear classifier head, 1,841 parameters in total, of which 97 belong to the head. The convolutional feature extractor and the classification head are kept as separate blocks, so that either can be frozen independently. The network is trained with Adam using a class-weighted binary cross-entropy loss, in which targets are weighted by the ratio of non-targets to targets in the training set to compensate for class imbalance. All networks are trained on a single GPU.
+
+\subsection{Training recipe}
+\label{sec:recipe}
+
+Pretraining draws 80,000 epochs at random from the participants of a source domain (A and C together for cross-domain, B for within-domain), and a generic EEGNet and a generic shrinkage LDA are trained on the same draw. Three participants of each source domain are held out of the draw; they provide the validation data for early stopping of the generic EEGNet and act as pseudo-target users for hyperparameter tuning. The epochs are thus drawn from the remaining 16 participants of Study B (within-domain) or 29 participants of Studies A and C (cross-domain). Each pretraining setting uses a single draw.
+
+For each of the 11 Study L participants the 15 calibration words form the calibration pool and the 15 test words the fixed held-out test set. Calibration data are added one word at a time, in a random order shared by all methods, to reach 0, 20, 40, 60, 80 and 100\% of the pool (0, 3, 6, 9, 12 and 15 words). At every fraction we train the pretrained EEGNet fine-tuned on the calibration data, in two variants (all layers, or convolutional layers frozen and only the classifier head trained), an EEGNet trained from scratch on the calibration data only, and a user-specific shrinkage LDA on the calibration data only. At 0\% the fine-tuned model is simply the generic EEGNet, and the generic LDA serves as the reference line. Each setting runs with three random seeds, which change the word order, the mini-batch order and the initial weights of the network trained from scratch; results are averaged over seeds within each participant.
+
+Every EEGNet is trained for at most 100 passes over its training data, with batch size 256 for pretraining and 64 on calibration data, and stopped when the validation AUC has not improved for 10 passes; the weights of the best pass are kept. Early stopping on the target user uses a word-level validation split carved from the calibration data: one in five of the words available at that fraction, and at least one. The EEGNet variants therefore train on about 80\% of the calibration words, whereas shrinkage LDA, which needs no validation data, trains on all of them. Neighbouring epochs overlap in time, so every split (pretraining against held-out participants, calibration against test, training against validation) is made by participant or by word and never by epoch.
+
+Learning rate and dropout are chosen on the held-out source-domain participants only. For pretraining, three learning rates ($3\times10^{-4}$ to $3\times10^{-3}$) and two dropout rates (0.25 and 0.5) are searched for each source domain and the setting with the best validation AUC is kept: learning rate $3\times10^{-3}$ within-domain and $10^{-3}$ cross-domain, dropout 0.5 for both. For training on calibration data, the whole learning-curve procedure is run on the three held-out Study B participants with four learning rates per method and the same two dropout rates, and the setting with the best mean AUC on their test words is kept: learning rate $10^{-3}$ and dropout 0.25 for all three EEGNet variants. All-layer fine-tuning thus ends up with the same settings as training from scratch and differs from it only in the initial weights. The number of passes is set by early stopping, and both freezing strategies are reported instead of one being selected. Validation AUC varied by only about 0.01 across the pretraining grid, so the generic models are not sensitive to these choices. For the ablation behind the third research question we repeat the procedure with within-domain and cross-domain pretraining and with smaller pretraining draws of 20,000 and 40,000 epochs, to separate domain match from data volume, without retuning.
+
+\section{Evaluation}
+\label{sec:evaluation}
+
+\paragraph{Methods compared.}
+At each calibration fraction we compare, across methods, the fine-tuned EEGNet in its two variants, the EEGNet trained from scratch and the user-specific shrinkage LDA, with the generic EEGNet and the generic LDA as zero-calibration references. Along the calibration axis, each method is followed from 0\% to 100\% of the calibration pool, which gives one learning curve per method, averaged over the 11 participants (mean $\pm$ SD). The smallest fraction at which the mean AUC of a method reaches that of the fully calibrated LDA is the break-even point we report. In the tables, FT-all and FT-head denote the pretrained EEGNet with all layers or only the head fine-tuned, Scratch the EEGNet trained from scratch and sLDA the user-specific shrinkage LDA.
+
+\paragraph{Metrics.}
+The primary metric is epoch-level ROC AUC on each participant's held-out test words. AUC is used instead of accuracy because targets are only one flash in eight in Study L (one in six in row--column runs and one in nine in checkerboard runs), so a classifier that never predicts ``target'' would already score 87.5\% accuracy. As a secondary metric we report character selection accuracy, which is closer to what a user experiences: within each character trial the score of every epoch is added to all characters lit by that flash, and after all flashes of the trial (84 in row--column runs, 126 in checkerboard runs) the character with the largest total is selected. Each participant's test set contains 90 characters. We also record the wall-clock time per training or fine-tuning update for each method, measured on one NVIDIA RTX~5090 GPU. Differences between methods are tested with paired two-sided Wilcoxon signed-rank tests across the 11 participants at each calibration fraction, with Holm correction over the fractions tested within each comparison; $p$-values of comparisons that span several fractions are the corrected ones. With 11 participants the smallest attainable $p$-value is 0.001, reached when all participants agree in sign, and 0.005 after correction over five fractions.
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.9\linewidth]{fig_learning_curves.pdf}
+  \caption{Learning curves on the 11 Study L participants: epoch-level AUC on the held-out test words against the share of the calibration pool used (mean $\pm$ SD across participants; markers are offset horizontally for legibility). Left: within-domain pretraining. Right: cross-domain pretraining. The EEGNet from scratch and the user-specific sLDA use no pretraining and are identical in both panels. At 0\% the fine-tuned variants are the generic EEGNet. The bars show the spread between participants; the differences between methods are consistent within participants (\cref{tab:paired}).}
+  \label{fig:curves}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{6pt}
+  \begin{tabular}{lcccccc}
+    \toprule
+    & \multicolumn{6}{c}{Calibration data (\% of the pool)} \\
+    \cmidrule(lr){2-7}
+    Method & 0 & 20 & 40 & 60 & 80 & 100 \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Within-domain pretraining (Study B, 80,000 epochs)}} \\
+    Generic sLDA & 0.695\sd{0.068} & \dash & \dash & \dash & \dash & \dash \\
+    Fine-tuned EEGNet, all layers (FT-all) & \textbf{0.743}\sd{0.073} & \textbf{0.794}\sd{0.089} & \textbf{0.816}\sd{0.087} & \textbf{0.827}\sd{0.084} & \textbf{0.835}\sd{0.084} & \textbf{0.839}\sd{0.082} \\
+    Fine-tuned EEGNet, head only (FT-head) & \textbf{0.743}\sd{0.073} & 0.763\sd{0.083} & 0.775\sd{0.087} & 0.782\sd{0.088} & 0.787\sd{0.088} & 0.790\sd{0.087} \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Cross-domain pretraining (Studies A and C, 80,000 epochs)}} \\
+    Generic sLDA & 0.637\sd{0.081} & \dash & \dash & \dash & \dash & \dash \\
+    Fine-tuned EEGNet, all layers (FT-all) & 0.666\sd{0.077} & 0.791\sd{0.088} & 0.814\sd{0.091} & 0.823\sd{0.083} & 0.832\sd{0.082} & 0.838\sd{0.080} \\
+    Fine-tuned EEGNet, head only (FT-head) & 0.666\sd{0.077} & 0.751\sd{0.084} & 0.767\sd{0.089} & 0.779\sd{0.085} & 0.783\sd{0.085} & 0.787\sd{0.084} \\
+    \midrule
+    \multicolumn{7}{l}{\emph{No pretraining (calibration data only)}} \\
+    EEGNet from scratch (Scratch) & \dash & 0.772\sd{0.090} & 0.804\sd{0.088} & 0.817\sd{0.085} & 0.827\sd{0.085} & 0.831\sd{0.084} \\
+    User-specific sLDA (sLDA) & \dash & 0.782\sd{0.087} & 0.804\sd{0.085} & 0.811\sd{0.083} & 0.816\sd{0.081} & 0.818\sd{0.081} \\
+    \bottomrule
+  \end{tabular}
+  \caption{Epoch-level AUC on the held-out test words of the 11 Study L participants (mean $\pm$ SD across participants) against the share of the calibration pool used. At 0\% both fine-tuned variants are the generic EEGNet. Bold marks the best mean of each column.}
+  \label{tab:main}
+\end{table*}
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Zero-calibration performance}
+
+The 0\% column of \cref{tab:main} answers the first research question. Applied to the Study L participants without any calibration, the generic EEGNet is better than the generic shrinkage LDA trained on the same 80,000 epochs: 0.743 against 0.695 with within-domain pretraining and 0.666 against 0.637 with cross-domain pretraining, in both cases for all 11 participants ($p=0.001$). The generic EEGNet is also the better of the two for the smaller pretraining draws of \cref{sec:source} ($p\le0.010$) and in character selection accuracy (65.6\% against 52.1\% within-domain and 45.7\% against 38.4\% cross-domain, $p\le0.010$; \cref{tab:char}).
+
+Zero calibration is nevertheless not enough. The best generic model, the within-domain EEGNet, remains 0.040 AUC and 11.5 percentage points of character accuracy below a user-specific LDA that has seen only three calibration words (20\% of the pool), and is below it for 9 of the 11 participants.
+
+\subsection{Learning curves}
+
+\Cref{fig:curves,tab:main} show the learning curves and \cref{tab:paired} the paired comparisons. With within-domain pretraining, the EEGNet with all layers fine-tuned (FT-all) has the highest mean AUC at every calibration fraction, from 0.794 with three calibration words to 0.839 with all fifteen. Its advantage over the user-specific LDA grows from 0.012 at 20\% to 0.021 at 100\% and is significant at every fraction; at 80\% and 100\% it holds for all 11 participants. Its advantage over the EEGNet trained from scratch is largest when calibration data are scarce (0.022 at 20\%) and shrinks to 0.009 at 80--100\%, again significant at every fraction. With cross-domain pretraining the picture is the same with slightly smaller margins; the advantage over LDA is then significant from 60\% of the pool onwards.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{2.6pt}
+  \begin{tabular}{llccccc}
+    \toprule
+    Comparison & & 20\% & 40\% & 60\% & 80\% & 100\% \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Within-domain pretraining}} \\
+    FT-all $-$ sLDA & $\Delta$ & $+0.012$ & $+0.013$ & $+0.016$ & $+0.020$ & $+0.021$ \\
+     & $p$ & 0.019 & 0.014 & 0.006 & 0.005 & 0.005 \\
+    FT-all $-$ Scratch & $\Delta$ & $+0.022$ & $+0.012$ & $+0.011$ & $+0.009$ & $+0.009$ \\
+     & $p$ & 0.008 & 0.014 & 0.009 & 0.005 & 0.010 \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Cross-domain pretraining}} \\
+    FT-all $-$ sLDA & $\Delta$ & $+0.008$ & $+0.010$ & $+0.012$ & $+0.016$ & $+0.020$ \\
+     & $p$ & 0.083 & 0.064 & 0.006 & 0.005 & 0.005 \\
+    FT-all $-$ Scratch & $\Delta$ & $+0.019$ & $+0.010$ & $+0.007$ & $+0.005$ & $+0.007$ \\
+     & $p$ & 0.005 & 0.024 & 0.014 & 0.005 & 0.005 \\
+    \midrule
+    \multicolumn{7}{l}{\emph{No pretraining}} \\
+    Scratch $-$ sLDA & $\Delta$ & $-0.011$ & $+0.000$ & $+0.005$ & $+0.011$ & $+0.013$ \\
+     & $p$ & 0.020 & 0.765 & 0.412 & 0.020 & 0.010 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Paired comparisons of AUC at equal calibration fractions. $\Delta$ is the mean paired difference across the 11 participants and $p$ the Holm-corrected Wilcoxon $p$-value. Pretraining uses 80,000 epochs.}
+  \label{tab:paired}
+\end{table}
+
+The two calibration-only baselines cross over. The EEGNet trained from scratch is worse than LDA at 20\% ($-0.011$), equal to it at 40\% and better from 80\% onwards ($+0.011$ and $+0.013$). The risk named in the proposal, that EEGNet may not beat shrinkage LDA at these sample sizes, is thus real for a randomly initialized network with little data, and pretraining is what removes it, since FT-all differs from the scratch network only in its initial weights.
+
+The differences are consistent within participants: FT-all beats the LDA of the same participant in 9 to 11 of the 11 participants at every fraction and with either pretraining source. Between participants the AUC varies widely (SD of 0.07--0.09 in every cell of \cref{tab:main}; the fully calibrated LDA ranges from 0.67 to 0.93), so all comparisons are paired.
+
+\subsection{Calibration data needed to match the fully calibrated LDA}
+
+\Cref{tab:breakeven} expresses each learning curve relative to the user-specific LDA trained on the full calibration pool (mean AUC 0.818). FT-all reaches this level at 60\% of the pool with either pretraining source. With within-domain pretraining it is within 0.002 at 40\%, where 5 of the 11 participants are at or above their own fully calibrated LDA, and 0.009 above it at 60\%, where 10 of the 11 are. The EEGNet trained from scratch breaks even at 80\%, and the LDA by construction at 100\%. Fine-tuning therefore saves about 40\% of the calibration data relative to the standard classifier: 6 of the 15 words, or on average about 17 of the 42 minutes of stimulation.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    Method & 20\% & 40\% & 60\% & 80\% & 100\% \\
+    \midrule
+    FT-all (within) & $-0.024$ & $-0.002$ & $\mathbf{+0.009}$ & $+0.017$ & $+0.021$ \\
+    FT-all (cross) & $-0.027$ & $-0.005$ & $\mathbf{+0.005}$ & $+0.013$ & $+0.020$ \\
+    Scratch & $-0.047$ & $-0.014$ & $-0.001$ & $\mathbf{+0.009}$ & $+0.013$ \\
+    sLDA & $-0.036$ & $-0.014$ & $-0.007$ & $-0.003$ & $\mathbf{0.000}$ \\
+    FT-head (within) & $-0.055$ & $-0.043$ & $-0.037$ & $-0.031$ & $-0.029$ \\
+    FT-head (cross) & $-0.067$ & $-0.052$ & $-0.040$ & $-0.035$ & $-0.031$ \\
+    \bottomrule
+  \end{tabular}
+  \caption{Mean AUC difference to the user-specific sLDA trained on the full calibration pool (0.818), paired by participant. The first non-negative entry of a row (bold) is the break-even point of that method. Within and cross denote the pretraining source (80,000 epochs).}
+  \label{tab:breakeven}
+\end{table}
+
+\subsection{Character selection accuracy}
+
+Character selection accuracy (\cref{tab:char}) orders the methods in the same way. With the full pool, FT-all selects 89.1\% of the test characters correctly, the EEGNet from scratch 87.1\% and the LDA 86.2\%; with three calibration words the figures are 79.9\%, 74.2\% and 77.1\%. As for AUC, FT-all with 60\% of the pool (87.4\%) is above the fully calibrated LDA.
+
+With within-domain pretraining, the advantage of FT-all over LDA of 2.6--2.9 points is not significant after correction ($p\ge0.13$), and its advantage over the scratch network is significant only at 20\% ($+5.7$ points, $p=0.049$). With cross-domain pretraining, FT-all is significantly better than LDA at 80\% and 100\% ($+2.7$ and $+3.2$ points, $p\le0.016$).
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4.2pt}
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & 0\% & 20\% & 40\% & 60\% & 80\% & 100\% \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Within-domain pretraining}} \\
+    Generic sLDA & 52.1 & \dash & \dash & \dash & \dash & \dash \\
+    FT-all & \textbf{65.6} & \textbf{79.9} & \textbf{84.9} & \textbf{87.4} & 88.2 & 89.1 \\
+    FT-head & \textbf{65.6} & 72.2 & 75.6 & 77.3 & 79.1 & 79.7 \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Cross-domain pretraining}} \\
+    Generic sLDA & 38.4 & \dash & \dash & \dash & \dash & \dash \\
+    FT-all & 45.7 & 79.2 & 83.5 & 86.1 & \textbf{88.3} & \textbf{89.4} \\
+    FT-head & 45.7 & 70.4 & 73.7 & 76.4 & 78.1 & 79.1 \\
+    \midrule
+    \multicolumn{7}{l}{\emph{No pretraining}} \\
+    Scratch & \dash & 74.2 & 82.1 & 84.7 & 86.6 & 87.1 \\
+    sLDA & \dash & 77.1 & 82.3 & 84.7 & 85.6 & 86.2 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Character selection accuracy (\%) on the 90 test characters of each participant, mean across the 11 participants. Pretraining uses 80,000 epochs; at 0\% both fine-tuned variants are the generic EEGNet. Bold marks the best mean of each column.}
+  \label{tab:char}
+\end{table}
+
+\subsection{Training time}
+
+\Cref{tab:time} gives the time needed to train each model. Fine-tuning takes 2--6~s on a GPU, the same as training the network from scratch, because both run a similar number of passes before early stopping; shrinkage LDA takes less than 0.1~s. Pretraining is a one-off cost of about 25~s for the generic EEGNet and 0.4~s for the generic LDA and does not involve the target user.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    Method & 20\% & 40\% & 60\% & 80\% & 100\% \\
+    \midrule
+    FT-all & 1.7 & 2.0 & 4.8 & 5.2 & 5.9 \\
+    FT-head & 0.6 & 1.5 & 5.1 & 6.2 & 6.7 \\
+    Scratch & 1.6 & 2.3 & 4.3 & 5.7 & 5.5 \\
+    sLDA & 0.03 & 0.04 & 0.06 & 0.07 & 0.09 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Wall-clock training time in seconds at each calibration fraction on one NVIDIA RTX~5090 GPU (mean over three participants, one seed). FT-all and FT-head start from the within-domain model.}
+  \label{tab:time}
+\end{table}
+
+\section{Ablation study}
+\label{sec:ablation}
+
+\subsection{Fine-tuning strategy}
+
+\Cref{tab:strategy} compares the two fine-tuning variants. Freezing the convolutional layers and training only the classifier head (FT-head) is worse than FT-all for all 11 participants at every fraction and with both pretraining sources, by 0.031--0.050 AUC within-domain and 0.039--0.051 cross-domain, and by 8--10 percentage points of character accuracy. It is also worse than both calibration-only baselines: it is significantly below the user-specific LDA at every fraction, below the EEGNet trained from scratch from 40\% of the pool onwards, and never reaches the fully calibrated LDA (\cref{tab:breakeven}). With within-domain pretraining and all 15 calibration words, the head-only model gains 0.047 AUC over the generic EEGNet, against 0.097 for FT-all.
+
+The 97 parameters of the head can re-weight the pooled features but cannot change the temporal and spatial filters. The convolutional layers therefore have to adapt to a new user, in line with the differences in P300 latency and topography between people, and fine-tuning must include them.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{2.6pt}
+  \begin{tabular}{llccccc}
+    \toprule
+    Comparison & & 20\% & 40\% & 60\% & 80\% & 100\% \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Within-domain pretraining}} \\
+    FT-all $-$ FT-head & $\Delta$ & $+0.031$ & $+0.041$ & $+0.046$ & $+0.048$ & $+0.050$ \\
+     & $p$ & 0.005 & 0.005 & 0.005 & 0.005 & 0.005 \\
+    FT-head $-$ sLDA & $\Delta$ & $-0.019$ & $-0.029$ & $-0.030$ & $-0.029$ & $-0.029$ \\
+     & $p$ & 0.024 & 0.008 & 0.005 & 0.008 & 0.008 \\
+    FT-head $-$ Scratch & $\Delta$ & $-0.008$ & $-0.029$ & $-0.035$ & $-0.040$ & $-0.041$ \\
+     & $p$ & 0.240 & 0.006 & 0.005 & 0.005 & 0.005 \\
+    \midrule
+    \multicolumn{7}{l}{\emph{Cross-domain pretraining}} \\
+    FT-all $-$ FT-head & $\Delta$ & $+0.039$ & $+0.047$ & $+0.045$ & $+0.049$ & $+0.051$ \\
+     & $p$ & 0.005 & 0.005 & 0.005 & 0.005 & 0.005 \\
+    FT-head $-$ sLDA & $\Delta$ & $-0.031$ & $-0.037$ & $-0.033$ & $-0.033$ & $-0.031$ \\
+     & $p$ & 0.005 & 0.005 & 0.005 & 0.005 & 0.005 \\
+    FT-head $-$ Scratch & $\Delta$ & $-0.020$ & $-0.038$ & $-0.038$ & $-0.044$ & $-0.044$ \\
+     & $p$ & 0.024 & 0.005 & 0.005 & 0.005 & 0.005 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Ablation of the fine-tuning strategy: paired AUC differences that involve the head-only variant. Notation as in \cref{tab:paired}.}
+  \label{tab:strategy}
+\end{table}
+
+\subsection{Pretraining source and amount of pretraining data}
+\label{sec:source}
+
+\Cref{tab:source} repeats the experiment with within-domain and cross-domain pretraining on draws of 20,000, 40,000 and 80,000 epochs and answers the third research question.
+
+\begin{table*}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{6pt}
+  \begin{tabular}{lccccccc}
+    \toprule
+    & Generic sLDA & Generic EEGNet & \multicolumn{5}{c}{Fine-tuned EEGNet, all layers (FT-all)} \\
+    \cmidrule(lr){2-2}\cmidrule(lr){3-3}\cmidrule(lr){4-8}
+    Pretraining data & 0\% & 0\% & 20\% & 40\% & 60\% & 80\% & 100\% \\
+    \midrule
+    \multicolumn{8}{l}{\emph{Mean AUC}} \\
+    Within-domain, 20,000 epochs & 0.691 & 0.721 & 0.785 & 0.812 & 0.825 & 0.832 & 0.836 \\
+    Within-domain, 40,000 epochs & 0.694 & 0.732 & 0.790 & 0.816 & 0.825 & 0.830 & 0.836 \\
+    Within-domain, 80,000 epochs & 0.695 & 0.743 & 0.794 & 0.816 & 0.827 & 0.835 & 0.839 \\
+    Cross-domain, 20,000 epochs & 0.635 & 0.654 & 0.781 & 0.811 & 0.821 & 0.829 & 0.834 \\
+    Cross-domain, 40,000 epochs & 0.636 & 0.657 & 0.784 & 0.813 & 0.822 & 0.830 & 0.835 \\
+    Cross-domain, 80,000 epochs & 0.637 & 0.666 & 0.791 & 0.814 & 0.823 & 0.832 & 0.838 \\
+    \midrule
+    \multicolumn{8}{l}{\emph{Mean paired difference between pretraining settings}} \\
+    Within $-$ cross, 20,000 epochs each & $+0.057^{**}$ & $+0.066^{**}$ & $+0.004$ & $+0.001$ & $+0.004^{*}$ & $+0.002$ & $+0.002$ \\
+    Within $-$ cross, 40,000 epochs each & $+0.058^{**}$ & $+0.075^{**}$ & $+0.006$ & $+0.003$ & $+0.003$ & $+0.001$ & $+0.001$ \\
+    Within $-$ cross, 80,000 epochs each & $+0.058^{**}$ & $+0.077^{**}$ & $+0.003$ & $+0.003$ & $+0.004$ & $+0.004$ & $+0.001$ \\
+    Within 20,000 $-$ cross 80,000 & $+0.054^{**}$ & $+0.055^{**}$ & $-0.006$ & $-0.002$ & $+0.002$ & $0.000$ & $-0.002$ \\
+    80,000 $-$ 20,000, within-domain & $+0.004$ & $+0.022^{**}$ & $+0.009$ & $+0.004$ & $+0.002$ & $+0.004^{*}$ & $+0.003$ \\
+    80,000 $-$ 20,000, cross-domain & $+0.003$ & $+0.012^{**}$ & $+0.010^{*}$ & $+0.002$ & $+0.003$ & $+0.002$ & $+0.004^{*}$ \\
+    \bottomrule
+  \end{tabular}
+  \caption{Ablation of the pretraining source and of the amount of pretraining data. Top: mean AUC across the 11 participants for each pretraining setting. Bottom: mean paired differences between settings, with $^{*}\,p<0.05$ and $^{**}\,p<0.01$ (Wilcoxon signed-rank test; Holm-corrected over the five fractions for the fine-tuned model).}
+  \label{tab:source}
+\end{table*}
+
+\paragraph{Source.}
+Without calibration the pretraining source matters a great deal. At equal pretraining size the within-domain generic EEGNet is 0.066--0.077 AUC better than the cross-domain one ($p\le0.005$), and the generic LDA 0.057--0.058 better ($p=0.007$). The cross-domain EEGNet is not a weaker model in itself: on the held-out participants of its own studies its validation AUC is 0.811, against 0.770 for the within-domain model on the held-out Study B participants. It transfers worse to the ALS users. After all-layer fine-tuning the difference between the sources almost vanishes: 0.001--0.006 AUC, significant in only one of the fifteen cells.
+
+\paragraph{Amount.}
+More pretraining data help the generic EEGNet ($+0.022$ within-domain and $+0.012$ cross-domain from 20,000 to 80,000 epochs, $p\le0.010$) but not the generic LDA ($+0.004$ and $+0.003$, not significant), whose 137 parameters are already well estimated from 20,000 epochs. After fine-tuning, the gain from four times as much pretraining data is at most 0.010 AUC and significant in three of the ten cells. The head-only variant does not benefit at all ($-0.007$ to $+0.001$).
+
+\paragraph{Domain match against data volume.}
+Comparing the smallest within-domain draw with the largest cross-domain draw separates the two factors. Without calibration, domain match wins: 20,000 within-domain epochs give a better generic EEGNet than 80,000 cross-domain epochs ($+0.055$, $p=0.005$). After fine-tuning neither factor matters: the two settings differ by at most 0.006 AUC with no significant difference at any fraction, and FT-all breaks even with the fully calibrated LDA at 60\% of the pool in all six pretraining settings.
+
+\section{Limitations}
+
+Calibration and test words come from the same session of 11 participants in one study, so the drift between sessions described in \cref{sec:background} is not tested. The analysis is offline: the zero-phase filter and the per-run normalization use the whole run, which an online system would have to replace with causal estimates. The generic models come from a single pretraining draw instead of the three planned, so the variability between draws is not measured. The EEGNet variants give up one in five calibration words for early stopping while LDA trains on all of them, which works against the EEGNet variants, and their hyperparameters were tuned on only three pseudo-target participants, with the selected learning rate of all-layer fine-tuning at the upper edge of its grid. The break-even point is read from mean curves sampled every 20\% of the pool, and at 40\% the fine-tuned EEGNet is already within 0.002 of the target. Character accuracy rests on 90 test characters per participant; the between-participant SD is 14--27 percentage points and that of the paired differences between methods 2--7 points, so its tests have little power for differences of 2--3 points. Holm correction is applied over the five fractions of each comparison but not across comparisons, so isolated significant cells in \cref{tab:source} should not be over-interpreted. Finally, the within-domain and cross-domain sources differ in population, matrix size, stimulation rate and stimulus paradigm at once, so the zero-calibration gap between them cannot be attributed to ALS status alone.
+
+\section{Conclusion}
+
+We asked how much calibration a P300 speller can save by fine-tuning a pretrained EEGNet, and answered three questions on 11 ALS users of bigP3BCI. First, without calibration a generic EEGNet is better than a generic shrinkage LDA trained on the same data, but both are well below a user-specific LDA trained on three calibration words, so calibration cannot simply be dropped. Second, with calibration data, fine-tuning all layers of the pretrained EEGNet is the best method at every calibration size: with within-domain pretraining it improves on the user-specific LDA by 0.012--0.021 AUC and on an EEGNet trained from scratch by 0.009--0.022, and it matches the fully calibrated LDA with 60\% of the calibration data, against 80\% for the network trained from scratch. Both gains are significant at every calibration size, and the fine-tuned EEGNet beats the same participant's LDA for 9 to 11 of the 11 participants. Character accuracy orders the methods in the same way (89.1\% against 86.2\% for LDA with the full pool). Fine-tuning only the classifier head fails. Third, pretraining on ALS users of a matching speller configuration gives a much better generic model than pretraining on non-ALS users and matters more than a fourfold increase in pretraining data, but after all-layer fine-tuning neither the source nor the amount of pretraining data makes a practical difference.
+
+In practice, data from healthy participants, which are far easier to collect than data from people with ALS, are sufficient for pretraining as long as the new user provides some calibration data, and a fine-tuned EEGNet can then shorten calibration by roughly 40\% at the accuracy of today's standard classifier. Fine-tuning itself takes a few seconds on a GPU, so it adds no noticeable delay to a calibration session. The natural next steps are an online test with causal preprocessing and model updates between words, and an evaluation on more ALS participants.
+
+{
+  \small
+  \bibliographystyle{ieeenat_fullname}
+  \bibliography{proposal}
+}
+
+\end{document}

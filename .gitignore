@@ -1,0 +1,31 @@
+# Working notes of the experiments (local only)
+exp_log.md
+
+# Python bytecode
+__pycache__/
+
+# bigP3BCI raw download and the preprocessed per-subject cache (16 GB).
+# Get the dataset from PhysioNet and rebuild the cache with preprocess.py.
+data/
+
+# Third-party repositories cloned for reference (arl-eegmodels, braindecode);
+# they are separate git repositories with their own upstream.
+reference/
+
+# Model checkpoints: rebuilt by pretrain.py in under a minute
+*.pt
+
+# Console logs of the training runs; the results themselves are the CSV files
+# under exp/results, exp/tune, exp/timing and exp/analysis, which are tracked
+exp/logs/
+
+# LaTeX build files (sources and the compiled PDFs in docs/ are tracked)
+docs/*.aux
+docs/*.bbl
+docs/*.blg
+docs/*.brf
+docs/*.fdb_latexmk
+docs/*.fls
+docs/*.log
+docs/*.out
+docs/*.synctex.gz

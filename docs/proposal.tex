@@ -1,0 +1,109 @@
+% Project proposal in the CVPR 2026 format (https://github.com/cvpr-org/author-kit).
+% Build: latexmk -pdf proposal.tex   (needs cvpr.sty and ieeenat_fullname.bst next to this file)
+
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+% Camera-ready layout (no review line numbers), page numbers forced on.
+\usepackage[pagenumbers]{cvpr}
+
+\usepackage{caption}
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[pagebackref,breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+
+\def\paperID{*****}
+\def\confName{CVPR}
+\def\confYear{2026}
+
+\title{Reducing Calibration Data in a P300 Speller by Fine-Tuning a Pretrained EEGNet\\
+\vspace{0.3em}{\large Project Proposal}}
+
+\author{Liqi Jing \qquad Dingming Zhang \qquad Peinian Li\\[0.6em]
+Duke University
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This project measures how much calibration data a P300 speller can save by fine-tuning a pretrained EEGNet instead of training a user-specific classifier from scratch. We compare transfer learning, i.e.\ pretraining EEGNet~\cite{lawhern2018eegnet} on other users and then fine-tuning it on the target user, against the standard user-specific shrinkage LDA classifier~\cite{blankertz2011} trained on the target user alone. Data come from the public bigP3BCI dataset~\cite{mainsah2025bigp3bci}: Studies A, B and C supply pretraining data, and the 11 ALS participants of Study L are the target users.
+\end{abstract}
+
+\section{Background and motivation}
+
+A P300 speller lets a user type by attention alone, but each new user first sits through a supervised calibration session. The user fixates one character in a matrix while groups of characters flash; a flash that contains the attended character evokes a P300, a positive event-related potential about 300--500~ms after onset over central-parietal sites. A classifier scores every post-flash epoch as target or non-target, and the scores are accumulated over repeated flashes to select a character~\cite{farwell1988}.
+
+P300 amplitude, latency and topography differ between people and drift between sessions, so the standard practice is a user-specific classifier trained on several minutes of calibration data. For people with ALS, the intended users of this system, calibration is tiring and must be repeated as the disease progresses. Reducing it is therefore a usability problem, not only a modelling one.
+
+A recent poster from the Duke Applied Machine Learning Lab by Gupta, Mainsah and Collins~\cite{gupta_poster} addresses this by starting from a generic model as a Bayesian prior and updating it as calibration data arrive, reporting an epoch-level AUC of about 0.61--0.63 for generic models and about 0.70 after full calibration. Its future work lists fine-tuning a generic deep model such as EEGNet as the next step. This project takes that step: EEGNet~\cite{lawhern2018eegnet} is a compact convolutional network with a few thousand parameters that learns temporal and spatial filters end to end, while shrinkage LDA~\cite{blankertz2011} remains the strongest small-sample baseline for ERP classification and is the model to beat.
+
+\section{Research questions}
+
+We want to explore the following three questions:
+
+\begin{enumerate}
+  \item On an unseen target user, does a generic EEGNet trained on other users' data outperform a generic shrinkage LDA trained on the same data, i.e.\ with zero calibration?
+  \item As the target user's calibration data grow from 0\% to 100\%, how do the learning curves of (a) a pretrained and fine-tuned EEGNet, (b) an EEGNet trained from scratch and (c) a user-specific shrinkage LDA compare, and how much calibration data does each need to match the fully calibrated LDA?
+  \item Does pretraining on ALS data (Study B) transfer better to ALS target users than pretraining on non-ALS data (Studies A and C), and does domain match matter more than the amount of pretraining data?
+\end{enumerate}
+
+\section{Dataset}
+
+We use bigP3BCI~\cite{mainsah2025bigp3bci}, an open P300 speller dataset on PhysioNet curated by the Duke Applied Machine Learning Lab and the East Tennessee State University BCI Lab from a series of earlier copy-spelling studies. It is open source and provided in the open EDF+ format at 256~Hz, and every file carries, besides the EEG, the target characters, a marker for each flash onset and a marker for whether that flash contained the target, together with an ALS diagnosis where available. Labelled epochs can therefore be cut directly from the files without any manual annotation.
+
+We chose it because it makes the project feasible: the data are open source and free, no recording hardware or participants are needed, the stimulus timing and labels are already aligned with the EEG, and the studies cover both healthy and ALS participants under different matrix sizes and flashing paradigms (row--column and checkerboard~\cite{townsend2010}), which is exactly the variation a transfer-learning question needs. Only four of its studies are used (\cref{tab:data}), each taking the role of one domain: Study L provides the target users, Study B the within-domain source and Studies A and C the cross-domain source.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{lllcl}
+    \toprule
+    Study & Population & Matrix & ISI (ms) & Role \\
+    \midrule
+    L & ALS ($n=11$) & $6\times6$ & 250 & Target users \\
+    B & ALS          & $6\times6$ & 250 & Within-domain source \\
+    A & Non-ALS      & $9\times8$ & 125 & Cross-domain source \\
+    C & Non-ALS      & $9\times8$ & 125 & Cross-domain source \\
+    \bottomrule
+  \end{tabular}
+  \caption{The four bigP3BCI studies used and their roles.}
+  \label{tab:data}
+\end{table}
+
+\section{Methods}
+
+\subsection{Preprocessing}
+
+We use eight channels (Fz, Cz, P3, Pz, P4, PO7, PO8 and Oz) and band-pass the continuous signal between 0.5 and 30~Hz before epoching, so that filter edge artifacts do not fall inside the epochs. Each flash onset defines an epoch of 0--800~ms (about $8\times205$ samples), labelled target or non-target from the stimulus marker. Studies A and C flash every 125~ms, so every other stimulus is kept to match the 250~ms spacing of Studies B and L. Finally, each run is z-scored channel by channel with its own statistics; this uses no labels and therefore introduces no leakage.
+
+\subsection{Models}
+
+The baseline is shrinkage LDA~\cite{blankertz2011}: epochs are decimated in time and flattened, and the pooled covariance is regularized with Ledoit--Wolf shrinkage~\cite{ledoit2004}, which keeps the estimate well conditioned when the number of calibration epochs is small. Training is closed-form and takes milliseconds, and the method has been the standard P300 classifier for more than a decade.
+
+The deep model is EEGNet-8,2~\cite{lawhern2018eegnet}: a temporal convolution with 8 filters that learns band-pass-like kernels, a depthwise spatial convolution with 2 filters per temporal filter that learns electrode weightings, a separable convolution, average pooling, dropout and a linear classifier head, about 2,000 parameters in total. We implement it in PyTorch, either through braindecode~\cite{schirrmeister2017} or as a short custom module, and train it with Adam and a class-weighted binary cross-entropy loss (or balanced mini-batches). At this size it trains on a laptop CPU.
+
+\subsection{Training recipe}
+
+Pretraining draws 80,000 epochs at random from all participants of a source domain (A and C together for cross-domain, B for within-domain) and repeats the draw three times; a generic EEGNet and a generic shrinkage LDA are trained on each draw. For each of the 11 Study L participants we then split their words into a calibration pool and a fixed held-out test set, and add calibration data one word at a time to reach 0, 20, 40, 60, 80 and 100\% of the pool. At every fraction we train the pretrained EEGNet fine-tuned on the calibration data, in two variants (all layers with a small learning rate, or convolutional layers frozen and only the classifier head trained), an EEGNet trained from scratch on the calibration data only, and a user-specific shrinkage LDA on the calibration data only. At 0\% the fine-tuned model is simply the generic EEGNet, and the generic LDA serves as the reference line.
+
+Each setting runs with 3--5 random seeds. Learning rate, number of training passes, dropout and the freezing strategy are chosen on two to three held-out source-domain participants, and the Study L test words are never used for tuning; early stopping during fine-tuning uses a word-level validation split carved from the calibration data. For the ablation behind the third research question we repeat the procedure with within-domain and cross-domain pretraining and with smaller pretraining draws, to separate domain match from data volume.
+
+\section{Evaluation}
+
+\paragraph{Methods compared.}
+At each calibration fraction we compare, across methods, the fine-tuned EEGNet in its two variants, the EEGNet trained from scratch and the user-specific shrinkage LDA, with the generic EEGNet and the generic LDA as zero-calibration references. Along the calibration axis, each method is followed from 0\% to 100\% of the calibration pool, which gives one learning curve per method, averaged over the 11 participants (mean $\pm$ SD). The smallest fraction at which the fine-tuned EEGNet reaches the fully calibrated LDA is the break-even point we report.
+
+\paragraph{Metrics.}
+The primary metric is epoch-level ROC AUC on each participant's held-out test words. AUC is used instead of accuracy because targets are only about one flash in six, so a classifier that never predicts ``target'' would already score about 83\% accuracy. We also record the wall-clock time per training or fine-tuning update for each method and, as a secondary metric, character selection accuracy obtained by accumulating epoch scores over flashes, which is closer to what a user experiences. Differences between methods are tested with paired Wilcoxon signed-rank tests across the 11 participants at each calibration fraction, with Holm correction over the fractions tested, and, if time allows, with a linear mixed model that has method and calibration fraction as fixed effects and participant as a random effect.
+
+\section{Expected challenges}
+
+The largest risk is temporal leakage. Epochs are 800~ms long but flashes arrive every 125--250~ms, so neighbouring epochs share most of their samples; a random epoch-level split would put most of each test epoch into the training set and inflate the AUC, so all splits, including validation splits, are made by word or run. Class imbalance of about 1:5 can push the network to predict non-target for everything, which the weighted loss and the AUC metric address. Domain shift between studies, in amplifier gain, matrix size and ISI, may limit how well pretraining transfers; per-run normalization reduces it, and the within- versus cross-domain comparison measures what remains. Tuning hyperparameters on the target test set would make the results optimistic, so tuning is confined to source-domain participants. Finally, EEGNet may simply not beat shrinkage LDA at these sample sizes; that would still be a valid finding and would be reported as such.
+
+{
+  \small
+  \bibliographystyle{ieeenat_fullname}
+  \bibliography{proposal}
+}
+
+\end{document}
